@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" fill="none" role="img" aria-label="AwaazDesk — Your Clinic's Voice-First AI Receptionist">
+  <defs>
+    <linearGradient id="forestBand" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14532D"/>
+      <stop offset="65%" stop-color="#166534"/>
+      <stop offset="100%" stop-color="#E86A53"/>
+    </linearGradient>
+    <linearGradient id="waveCoral" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F06449"/>
+      <stop offset="100%" stop-color="#E0533C"/>
+    </linearGradient>
+    <pattern id="subtleGrid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#F1F5F9" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Clean White Canvas -->
+  <rect width="1280" height="360" rx="20" fill="#FFFFFF"/>
+  <rect width="1280" height="360" rx="20" fill="url(#subtleGrid)"/>
+  <rect x="1" y="1" width="1278" height="358" rx="19" stroke="#E2E8F0" stroke-width="2"/>
+
+  <!-- Top Precision Accent Line -->
+  <rect x="0" y="0" width="1280" height="8" rx="4" fill="url(#forestBand)"/>
+
+  <!-- Subtle Geometric Acoustic Rings (Right Edge) -->
+  <circle cx="1140" cy="180" r="145" stroke="#DCFCE7" stroke-width="2" fill="none"/>
+  <circle cx="1140" cy="180" r="102" stroke="#F1F5F9" stroke-width="2" fill="none"/>
+  <circle cx="1140" cy="180" r="62" fill="#F0FDF4" stroke="#BBF7D0" stroke-width="1.5"/>
+
+  <!-- Right-side Voice Wave Motif -->
+  <g transform="translate(1078, 128)">
+    <rect x="6" y="42" width="10" height="20" rx="5" fill="#166534" opacity="0.55"/>
+    <rect x="24" y="28" width="10" height="48" rx="5" fill="#166534" opacity="0.80"/>
+    <rect x="42" y="12" width="10" height="80" rx="5" fill="#14532D"/>
+    <rect x="60" y="4" width="10" height="96" rx="5" fill="url(#waveCoral)"/>
+    <rect x="78" y="18" width="10" height="68" rx="5" fill="#14532D"/>
+    <rect x="96" y="32" width="10" height="40" rx="5" fill="#166534" opacity="0.80"/>
+    <rect x="114" y="42" width="10" height="20" rx="5" fill="#166534" opacity="0.55"/>
+  </g>
+
+  <!-- Left Logo Emblem (Voice-Wave Mark) -->
+  <g transform="translate(76, 86)">
+    <rect width="84" height="84" rx="20" fill="#14532D"/>
+    <rect x="20" y="34" width="7" height="16" rx="3.5" fill="#BBF7D0"/>
+    <rect x="32" y="22" width="7" height="40" rx="3.5" fill="#FFFFFF"/>
+    <rect x="44" y="16" width="7" height="52" rx="3.5" fill="#F06449"/>
+    <rect x="56" y="26" width="7" height="32" rx="3.5" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Kicker Pill -->
+  <g transform="translate(182, 86)">
+    <rect width="272" height="30" rx="15" fill="#F0FDF4" stroke="#BBF7D0" stroke-width="1.2"/>
+    <circle cx="18" cy="15" r="4.5" fill="#F06449"/>
+    <text x="32" y="19.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#14532D">MULTILINGUAL VOICE AI FOR CLINICS</text>
+  </g>
+
+  <!-- Brand Title & Tagline -->
+  <text x="182" y="166" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2" fill="#0F172A">AwaazDesk</text>
+  <text x="76" y="226" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="25" font-weight="600" fill="#166534">Your Clinic&#39;s Voice-First AI Receptionist.</text>
+  <text x="76" y="262" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="400" fill="#475569">Natural spoken reception in Hindi, Hinglish, Marathi, and English — backed by validated SQLite scheduling.</text>
+
+  <!-- Bottom Capability Chips -->
+  <g transform="translate(76, 290)">
+    <rect x="0" y="0" width="142" height="32" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <text x="71" y="20.5" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#14532D">Sarvam Saaras ASR</text>
+
+    <rect x="154" y="0" width="146" height="32" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <text x="227" y="20.5" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#14532D">Gemini 2.5 Flash</text>
+
+    <rect x="312" y="0" width="146" height="32" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <text x="385" y="20.5" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#14532D">Sarvam Bulbul TTS</text>
+
+    <rect x="470" y="0" width="176" height="32" rx="16" fill="#FFF5F3" stroke="#FCD3CB" stroke-width="1.2"/>
+    <text x="558" y="20.5" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#C2412D">Confirmation-Gated DB</text>
+  </g>
+</svg>
