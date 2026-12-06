@@ -570,7 +570,10 @@ async def realtime_asr_websocket(websocket: WebSocket) -> None:
             elif kind == "vad":
                 tts_cancelled = False
                 if ev["signal"] == "START_SPEECH" and session_id:
-                    tts_cancelled = tts_provider.cancel(session_id)
+                    if isinstance(tts_provider, SarvamBulbulTTSProvider):
+                        tts_cancelled = tts_provider.cancel(session_id, from_ws_vad=True)
+                    else:
+                        tts_cancelled = tts_provider.cancel(session_id)
                 await websocket.send_json({
                     "type": "vad",
                     "signal": ev["signal"],

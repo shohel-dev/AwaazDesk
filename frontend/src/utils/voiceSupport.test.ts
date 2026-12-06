@@ -558,3 +558,34 @@ test("VAD detects consecutive user turns cleanly without sticking in user_speaki
   const end2 = vad.evaluate(silenceFrame, 4100, { assistantSpeaking: false });
   assert.equal(end2.kind, "utterance_end");
 });
+
+test("Hinglish mobile-number prompt and grouped phone readback are preserved without truncation across 4 turns", () => {
+  const prompt =
+    "Thanks Rahul. Apna 10-digit mobile number boliye. Aap use parts mein bhi bata sakte hain.";
+  const chunks = prepareSpeechChunks(prompt, "Hinglish");
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0], "Thanks Rahul.");
+  assert.equal(chunks[1], "Apna 10-digit mobile number boliye.");
+  assert.equal(chunks[2], "Aap use parts mein bhi bata sakte hain.");
+  assert.equal(renderSpokenText(prompt, "Hinglish"), prompt);
+
+  const confirmText =
+    "Aapki kal, 11 AM ki appointment Dr. Ananya Deshmukh ke saath (Rahul, 98765 43210) confirm kar doon?";
+  const spokenConfirm = renderSpokenText(confirmText, "Hinglish");
+  assert.match(spokenConfirm, /Doctor Ananya Deshmukh/);
+  assert.match(spokenConfirm, /nine eight seven six five, four three two one zero/);
+
+  // Simulate 4 full consecutive turns ensuring assistant_speaking finishes BEFORE listening resumes
+  const fsm = new FullDuplexStateMachine();
+  fsm.startConversation();
+  for (let i = 1; i <= 4; i += 1) {
+    assert.equal(fsm.beginUserSpeech(), "user_speaking");
+    assert.equal(fsm.beginTranscribing(), "transcribing");
+    const seq = fsm.beginProcessingNewTurn();
+    const ttsId = `turn-${i}`;
+    assert.equal(fsm.canStartTtsForTurn(seq, ttsId), true);
+    assert.equal(fsm.state, "assistant_speaking");
+    // Listening resumes only once finishAssistantPlayback completes for the active utterance
+    assert.equal(fsm.finishAssistantPlayback(ttsId), "listening");
+  }
+});

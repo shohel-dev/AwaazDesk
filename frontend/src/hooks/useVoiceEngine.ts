@@ -236,6 +236,7 @@ export function useVoiceEngine({
   const ttsAbortRef = useRef<AbortController | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const activeTtsIdRef = useRef<string | undefined>(undefined);
   const isSpeakingRef = useRef(false);
   const finalBufferRef = useRef("");
@@ -258,6 +259,7 @@ export function useVoiceEngine({
   onFinalRef.current = onFinalTranscript;
   const startBrowserRecognitionRef = useRef<() => void>(() => {});
   const openSarvamSocketRef = useRef<() => void>(() => {});
+  const releaseAudioHardwareRef = useRef<(sendTurnEnd?: boolean) => void>(() => {});
 
   const emitVoiceEvent = useCallback((eventName: string, detail?: string) => {
     const entry = detail ? `${eventName}: ${detail}` : eventName;
@@ -398,6 +400,10 @@ export function useVoiceEngine({
     }
     let playbackVerifiedStopped = true;
     if (audioElRef.current) {
+      // Detach handlers before clearing src so Chrome does not emit spurious onerror after onended.
+      audioElRef.current.onplay = null;
+      audioElRef.current.onended = null;
+      audioElRef.current.onerror = null;
       audioElRef.current.pause();
       playbackVerifiedStopped = verifyAudioPlaybackStopped(audioElRef.current);
       audioElRef.current.currentTime = 0;
@@ -419,6 +425,7 @@ export function useVoiceEngine({
     const interruptedTtsId = cancelledTtsId ?? activeTtsIdRef.current;
     speechRunIdRef.current += 1;
     activeTtsIdRef.current = undefined;
+    activeUtteranceRef.current = null;
     assistantPlaybackStartedAtRef.current = null;
     const playbackStopped = cleanupBackendAudio();
     if (backendTtsActive && sessionId) {
@@ -451,10 +458,33 @@ export function useVoiceEngine({
       ttsId: string,
       intent?: string
     ) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        stateMachineRef.current.finishAssistantPlayback(ttsId);
-        syncMachineState();
+      const resetTurnAfterBrowserExit = (completed: boolean) => {
+        if (runId !== speechRunIdRef.current) return;
+        activeUtteranceRef.current = null;
+        isSpeakingRef.current = false;
+        assistantPlaybackStartedAtRef.current = null;
         setIsSpeaking(false);
+        if (completed) {
+          emitVoiceEvent("tts_playback_completed", "browser");
+        }
+        stateMachineRef.current.finishAssistantPlayback(ttsId);
+        if (endAfterPlaybackRef.current) {
+          endAfterPlaybackRef.current = false;
+          stateMachineRef.current.endConversation();
+          syncMachineState();
+          releaseAudioHardwareRef.current(false);
+          setStatus("idle");
+          return;
+        }
+        syncMachineState();
+        if (handsFreeActiveRef.current) {
+          emitVoiceEvent("listening_restarted", "after_tts");
+        }
+      };
+
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        emitVoiceEvent("tts_playback_error", "browser_speech_unavailable");
+        resetTurnAfterBrowserExit(false);
         return;
       }
       window.speechSynthesis.cancel();
@@ -474,17 +504,14 @@ export function useVoiceEngine({
 
       // Never speak Marathi or Hindi responses with an English voice when missing
       if (selection.status === "unavailable" || !selection.voice) {
-        stateMachineRef.current.finishAssistantPlayback(ttsId);
-        syncMachineState();
-        setIsSpeaking(false);
+        emitVoiceEvent("tts_playback_error", `voice_unavailable:${responseLanguage}`);
+        resetTurnAfterBrowserExit(false);
         return;
       }
 
       const chunks = prepareSpeechChunks(text, responseLanguage);
       if (chunks.length === 0) {
-        stateMachineRef.current.finishAssistantPlayback(ttsId);
-        syncMachineState();
-        setIsSpeaking(false);
+        resetTurnAfterBrowserExit(false);
         return;
       }
 
@@ -502,28 +529,18 @@ export function useVoiceEngine({
         recognitionRef.current = null;
       }
 
-      const finishTurnPlayback = () => {
-        if (runId !== speechRunIdRef.current) return;
-        isSpeakingRef.current = false;
-        assistantPlaybackStartedAtRef.current = null;
-        setIsSpeaking(false);
-        stateMachineRef.current.finishAssistantPlayback(ttsId);
-        if (endAfterPlaybackRef.current) {
-          endAfterPlaybackRef.current = false;
-          stateMachineRef.current.endConversation();
-          syncMachineState();
-          releaseAudioHardware(false);
-          setStatus("idle");
-          return;
-        }
-        syncMachineState();
+      let finishedTurn = false;
+      const finishTurnPlayback = (completed = true) => {
+        if (finishedTurn || runId !== speechRunIdRef.current) return;
+        finishedTurn = true;
+        resetTurnAfterBrowserExit(completed);
         const keepPhoneMicOpen =
           (phoneCaptureActiveRef.current || phoneCaptureConfirmingRef.current) &&
           phoneAccRef.current.withinCollectionWindow(
             performance.now(),
             phoneWindowMsRef.current
           );
-        if ((handsFreeActiveRef.current || keepPhoneMicOpen) && !isSpeakingRef.current) {
+        if ((handsFreeActiveRef.current || keepPhoneMicOpen) && !isSpeakingRef.current && !backendAsrActive) {
           window.setTimeout(() => {
             if (
               (handsFreeActiveRef.current ||
@@ -540,10 +557,12 @@ export function useVoiceEngine({
       const speakChunkAt = (index: number) => {
         if (runId !== speechRunIdRef.current) return;
         if (index >= chunks.length) {
-          finishTurnPlayback();
+          finishTurnPlayback(true);
           return;
         }
         const utterance = new SpeechSynthesisUtterance(chunks[index]);
+        // Retain reference across async callbacks so Chromium does not GC long utterances mid-speech.
+        activeUtteranceRef.current = utterance;
         if (matchedVoice) {
           utterance.voice = matchedVoice;
           utterance.lang = matchedVoice.lang;
@@ -568,12 +587,13 @@ export function useVoiceEngine({
           if (index + 1 < chunks.length) {
             window.setTimeout(() => speakChunkAt(index + 1), tuning.pauseAfterMs);
           } else {
-            finishTurnPlayback();
+            finishTurnPlayback(true);
           }
         };
         utterance.onerror = () => {
           if (runId === speechRunIdRef.current) {
-            finishTurnPlayback();
+            emitVoiceEvent("tts_playback_error", "browser_utterance_error");
+            finishTurnPlayback(false);
           }
         };
 
@@ -582,7 +602,7 @@ export function useVoiceEngine({
 
       speakChunkAt(0);
     },
-    [syncMachineState, voices]
+    [backendAsrActive, emitVoiceEvent, syncMachineState, voices]
   );
 
   const notifyProcessingStart = useCallback((): number => {
@@ -606,6 +626,7 @@ export function useVoiceEngine({
       endAfterPlaybackRef.current = endAfterPlayback;
 
       cleanupBackendAudio();
+      activeUtteranceRef.current = null;
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -634,7 +655,8 @@ export function useVoiceEngine({
       const controller = new AbortController();
       activeTtsIdRef.current = ttsId;
       ttsAbortRef.current = controller;
-      assistantPlaybackStartedAtRef.current = performance.now();
+      // Only start timing playback onset once audio.onplay actually begins outputting sound.
+      assistantPlaybackStartedAtRef.current = null;
       isSpeakingRef.current = true;
       setIsSpeaking(true);
 
@@ -658,19 +680,24 @@ export function useVoiceEngine({
         installedLangsSummary: "Sarvam Bulbul v4 Flash",
       });
 
-      const finishBackendPlayback = () => {
-        if (runId !== speechRunIdRef.current) return;
+      let backendPlaybackSettled = false;
+      const finishBackendPlayback = (completedNormally = true) => {
+        if (backendPlaybackSettled || runId !== speechRunIdRef.current) return;
+        backendPlaybackSettled = true;
         cleanupBackendAudio();
         activeTtsIdRef.current = undefined;
         assistantPlaybackStartedAtRef.current = null;
         isSpeakingRef.current = false;
         setIsSpeaking(false);
+        if (completedNormally) {
+          emitVoiceEvent("tts_playback_completed", bcp47);
+        }
         stateMachineRef.current.finishAssistantPlayback(ttsId);
         if (endAfterPlaybackRef.current) {
           endAfterPlaybackRef.current = false;
           stateMachineRef.current.endConversation();
           syncMachineState();
-          releaseAudioHardware(false);
+          releaseAudioHardwareRef.current(false);
           setStatus("idle");
           return;
         }
@@ -683,6 +710,15 @@ export function useVoiceEngine({
         }
       };
 
+      const handlePlaybackFailure = (reason: string) => {
+        if (backendPlaybackSettled || runId !== speechRunIdRef.current) return;
+        backendPlaybackSettled = true;
+        emitVoiceEvent("tts_playback_error", reason);
+        cleanupBackendAudio();
+        console.warn(`Sarvam TTS playback issue (${reason}); attempting browser speech fallback.`);
+        speakWithBrowserFallback(text, responseLanguage, runId, ttsId, intent);
+      };
+
       void synthesizeSpeechStreamViaBackend({
         text,
         language: bcp47,
@@ -692,8 +728,11 @@ export function useVoiceEngine({
         signal: controller.signal,
       })
         .then((res) => {
-          if (runId !== speechRunIdRef.current || !res) {
-            finishBackendPlayback();
+          if (runId !== speechRunIdRef.current) {
+            return;
+          }
+          if (!res || res.blob.size === 0) {
+            handlePlaybackFailure("empty_audio_stream");
             return;
           }
           setVoiceMetrics((prev) => ({
@@ -705,17 +744,23 @@ export function useVoiceEngine({
           const audio = new Audio(objectUrl);
           audioElRef.current = audio;
           audio.onplay = () => {
+            if (runId !== speechRunIdRef.current) return;
             assistantPlaybackStartedAtRef.current = performance.now();
             emitVoiceEvent("tts_playback_started", bcp47);
           };
-          audio.onended = finishBackendPlayback;
-          audio.onerror = finishBackendPlayback;
-          void audio.play().catch(finishBackendPlayback);
+          audio.onended = () => finishBackendPlayback(true);
+          audio.onerror = () => handlePlaybackFailure("media_element_error");
+          void audio.play().catch((playErr) => {
+            const msg = playErr instanceof Error ? playErr.message : "play_rejected";
+            handlePlaybackFailure(msg);
+          });
         })
         .catch((err) => {
           if (controller.signal.aborted || runId !== speechRunIdRef.current) {
             return;
           }
+          const detail = err instanceof Error ? err.message : "stream_request_failed";
+          emitVoiceEvent("tts_playback_error", detail);
           console.warn("Sarvam TTS stream failed, falling back:", err);
           speakWithBrowserFallback(text, responseLanguage, runId, ttsId, intent);
         });
@@ -724,6 +769,7 @@ export function useVoiceEngine({
       backendAsrActive,
       backendTtsActive,
       cleanupBackendAudio,
+      emitVoiceEvent,
       sessionId,
       speakWithBrowserFallback,
       speechMuted,
@@ -776,6 +822,8 @@ export function useVoiceEngine({
       recognitionRef.current = null;
     }
   }, []);
+
+  releaseAudioHardwareRef.current = releaseAudioHardware;
 
   const stopRealtimeStreaming = useCallback(
     (sendTurnEnd = true) => {
@@ -964,13 +1012,27 @@ export function useVoiceEngine({
             falseInterruptionRejectedCount: prev.falseInterruptionRejectedCount + 1,
           }));
         } else if (evalRes.kind === "barge_in_confirmed" && isSpeakingRef.current) {
-          setVoiceMetrics((prev) => ({
-            ...prev,
-            vadDetectionLatencyMs: Math.round(evalRes.speechDurationMs),
-          }));
-          stopSpeaking();
-          if (!backendAsrActive && handsFreeActiveRef.current) {
-            startBrowserRecognitionRef.current();
+          const playbackAgeMs =
+            assistantPlaybackStartedAtRef.current !== null
+              ? performance.now() - assistantPlaybackStartedAtRef.current
+              : -1;
+          const isAudioOutputActive =
+            playbackAgeMs >= 450 &&
+            (!backendTtsActive || Boolean(audioElRef.current && !audioElRef.current.paused));
+          if (isAudioOutputActive) {
+            setVoiceMetrics((prev) => ({
+              ...prev,
+              vadDetectionLatencyMs: Math.round(evalRes.speechDurationMs),
+            }));
+            stopSpeaking();
+            if (!backendAsrActive && handsFreeActiveRef.current) {
+              startBrowserRecognitionRef.current();
+            }
+          } else {
+            setVoiceMetrics((prev) => ({
+              ...prev,
+              falseInterruptionRejectedCount: prev.falseInterruptionRejectedCount + 1,
+            }));
           }
         } else if (
           evalRes.kind === "speech_active" &&
@@ -1059,6 +1121,7 @@ export function useVoiceEngine({
     },
     [
       backendAsrActive,
+      backendTtsActive,
       clearAsrWatchdogs,
       emitVoiceEvent,
       languageOption,
@@ -1102,8 +1165,12 @@ export function useVoiceEngine({
           const onsetAgeMs =
             assistantPlaybackStartedAtRef.current !== null
               ? performance.now() - assistantPlaybackStartedAtRef.current
-              : 999;
-          if (msg.signal === "START_SPEECH" && isSpeakingRef.current && onsetAgeMs >= 250) {
+              : -1;
+          const canBargeInNow =
+            isSpeakingRef.current &&
+            onsetAgeMs >= 450 &&
+            (!backendTtsActive || Boolean(audioElRef.current && !audioElRef.current.paused));
+          if (msg.signal === "START_SPEECH" && canBargeInNow) {
             stopSpeaking();
           } else if (
             msg.signal === "END_SPEECH" &&
@@ -1121,8 +1188,16 @@ export function useVoiceEngine({
           if (partial) {
             latestPartialRef.current = partial;
             setLiveTranscript(partial);
-            if (
+            const partialOnsetAgeMs =
+              assistantPlaybackStartedAtRef.current !== null
+                ? performance.now() - assistantPlaybackStartedAtRef.current
+                : -1;
+            const partialCanInterrupt =
               isSpeakingRef.current &&
+              partialOnsetAgeMs >= 450 &&
+              (!backendTtsActive || Boolean(audioElRef.current && !audioElRef.current.paused));
+            if (
+              partialCanInterrupt &&
               classifyTranscriptUtterance(partial, true) === "interruption"
             ) {
               stopSpeaking();
@@ -1365,6 +1440,7 @@ export function useVoiceEngine({
     },
     [
       attachContinuousVadMonitor,
+      backendTtsActive,
       clearAsrWatchdogs,
       emitVoiceEvent,
       languageOption,

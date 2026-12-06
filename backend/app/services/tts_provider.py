@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _CANCELLED_SESSIONS: set[str] = set()
 _CANCELLED_TTS_IDS: set[str] = set()
 _ACTIVE_TTS_BY_SESSION: dict[str, set[str]] = {}
+_ACTIVE_TTS_STARTED_AT: dict[str, float] = {}
 
 
 class SarvamTTSError(RuntimeError):
@@ -152,7 +153,7 @@ def render_spoken_text(text: str, language: str = "en-IN") -> str:
     cleaned = re.sub(r"\b([A-Za-z])-(\d{1,4})\b", lambda m: format_queue_token_for_speech(m.group(0)), cleaned)
     cleaned = re.sub(r"\bAppointment\s+ID\s*#?(\d+)\b", lambda m: format_appointment_id_for_speech(m.group(1)), cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\*\*\*(\d{4})\b", lambda m: format_phone_for_speech(f"***{m.group(1)}"), cleaned)
-    cleaned = re.sub(r"(?<!\d)(?:\+91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})(?!\d)", lambda m: format_phone_for_speech(m.group(0)), cleaned)
+    cleaned = re.sub(r"(?<!\d)(?:\+91[\s-]?)?([6-9](?:[\s-]?\d){9})(?!\d)", lambda m: format_phone_for_speech(m.group(0)), cleaned)
     if language == "mr-IN":
         for en_w, mr_w in _MR_WEEKDAYS.items():
             cleaned = re.sub(rf"\b{en_w}\b", mr_w, cleaned, flags=re.IGNORECASE)
@@ -517,6 +518,8 @@ class SarvamBulbulTTSProvider(TTSProvider):
             return
         self.clear_cancellation(session_id)
         stream_key = tts_id or (f"{session_id}:{time.perf_counter_ns()}" if session_id else None)
+        if stream_key:
+            _ACTIVE_TTS_STARTED_AT[stream_key] = time.perf_counter()
         if session_id and stream_key:
             _ACTIVE_TTS_BY_SESSION.setdefault(session_id, set()).add(stream_key)
         speaker = self._resolve_speaker(voice_id)
@@ -613,6 +616,8 @@ class SarvamBulbulTTSProvider(TTSProvider):
             if last_exc:
                 raise last_exc
         finally:
+            if stream_key:
+                _ACTIVE_TTS_STARTED_AT.pop(stream_key, None)
             if session_id and stream_key and session_id in _ACTIVE_TTS_BY_SESSION:
                 _ACTIVE_TTS_BY_SESSION[session_id].discard(stream_key)
                 if not _ACTIVE_TTS_BY_SESSION[session_id]:
@@ -641,7 +646,7 @@ class SarvamBulbulTTSProvider(TTSProvider):
     def has_active_stream(session_id: str | None) -> bool:
         return bool(session_id and _ACTIVE_TTS_BY_SESSION.get(session_id))
 
-    def cancel(self, session_id: str, tts_id: str | None = None) -> bool:
+    def cancel(self, session_id: str, tts_id: str | None = None, *, from_ws_vad: bool = False) -> bool:
         if not session_id:
             return False
         if tts_id:
@@ -651,6 +656,16 @@ class SarvamBulbulTTSProvider(TTSProvider):
                 if not _ACTIVE_TTS_BY_SESSION[session_id]:
                     _ACTIVE_TTS_BY_SESSION.pop(session_id, None)
             return True
+
+        if from_ws_vad and session_id in _ACTIVE_TTS_BY_SESSION:
+            now = time.perf_counter()
+            active = _ACTIVE_TTS_BY_SESSION[session_id]
+            if active and all(now - _ACTIVE_TTS_STARTED_AT.get(k, 0.0) < 0.65 for k in active):
+                logger.info(
+                    "Ignoring WS VAD cancel for newly started TTS stream (session=%s)",
+                    session_id,
+                )
+                return False
 
         active_ids = _ACTIVE_TTS_BY_SESSION.pop(session_id, set())
         _CANCELLED_TTS_IDS.update(active_ids)

@@ -337,7 +337,7 @@ export function renderSpokenText(
       formatAppointmentIdForSpeech(idDigits)
     )
     .replace(/\*\*\*(\d{4})\b/g, (_m, last4: string) => formatPhoneForSpeech(`***${last4}`))
-    .replace(/(?<!\d)(?:\+91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})(?!\d)/g, (full) =>
+    .replace(/(?<!\d)(?:\+91[\s-]?)?([6-9](?:[\s-]?\d){9})(?!\d)/g, (full) =>
       formatPhoneForSpeech(full)
     );
 

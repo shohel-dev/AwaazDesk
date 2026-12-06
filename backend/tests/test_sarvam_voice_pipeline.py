@@ -851,4 +851,42 @@ def test_sarvam_ws_session_end_event_and_multi_turn_stream(monkeypatch: pytest.M
         assert fake_session.sent_end is False
 
 
+def test_tts_complete_hinglish_prompt_phone_readback_and_ws_vad_onset_protection() -> None:
+    """Ensure Hinglish mobile-number prompts stay untruncated, group 10-digit phones, and resist premature WS VAD cutoffs."""
+    import time
+    from app.services.tts_provider import (
+        _ACTIVE_TTS_BY_SESSION,
+        _ACTIVE_TTS_STARTED_AT,
+        render_spoken_text as backend_render_spoken_text,
+    )
+
+    prompt = "Thanks Rahul. Apna 10-digit mobile number boliye. Aap use parts mein bhi bata sakte hain."
+    assert backend_render_spoken_text(prompt, "hi-IN") == prompt
+
+    confirm = "Aapki kal, 11 AM ki appointment Dr. Ananya Deshmukh ke saath (Rahul, 98765 43210) confirm kar doon?"
+    spoken_confirm = backend_render_spoken_text(confirm, "hi-IN")
+    assert "Doctor Ananya Deshmukh" in spoken_confirm
+    assert "nine eight seven six five, four three two one zero" in spoken_confirm
+
+    cfg = _sarvam_settings()
+    tts = SarvamBulbulTTSProvider(cfg)
+    sid = "tts-protect-1"
+    tid = "tts-protect-1-tts-1"
+    tts.clear_cancellation(sid)
+    _ACTIVE_TTS_BY_SESSION[sid] = {tid}
+    _ACTIVE_TTS_STARTED_AT[tid] = time.perf_counter()
+    try:
+        # Newly started stream (< 0.65s) must NOT be aborted by lagging server WS VAD START_SPEECH
+        assert tts.cancel(sid, from_ws_vad=True) is False
+        assert not tts.is_cancelled(sid, tid)
+
+        # Explicit user interruption (from_ws_vad=False) cancels immediately
+        assert tts.cancel(sid, tts_id=tid, from_ws_vad=False) is True
+        assert tts.is_cancelled(sid, tid)
+    finally:
+        _ACTIVE_TTS_BY_SESSION.pop(sid, None)
+        _ACTIVE_TTS_STARTED_AT.pop(tid, None)
+        tts.clear_cancellation(sid)
+
+
 
