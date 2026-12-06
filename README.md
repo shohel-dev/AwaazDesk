@@ -35,9 +35,9 @@
 </p>
 
 <p>
-  <a href="#-overview">Overview</a> •
-  <a href="#-product-preview">Product Preview</a> •
-  <a href="#-architecture">Architecture</a> •
+  <a href="#️-overview">Overview</a> •
+  <a href="#️-product-preview">Product Preview</a> •
+  <a href="#️-architecture">Architecture</a> •
   <a href="#-getting-started">Getting Started</a> •
   <a href="#-testing">Testing</a> •
   <a href="#-api-reference">API Reference</a>
@@ -49,15 +49,15 @@
 
 ## 📋 Table of Contents
 
-- [🎙️ Overview](#-overview)
+- [🎙️ Overview](#️-overview)
 - [💡 Why AwaazDesk?](#-why-awaazdesk)
 - [✨ Key Features](#-key-features)
-- [🖥️ Product Preview](#-product-preview)
+- [🖥️ Product Preview](#️-product-preview)
 - [🧠 How It Works](#-how-it-works)
-- [🏗️ Architecture](#-architecture)
-- [⚙️ Tech Stack](#-tech-stack)
+- [🏗️ Architecture](#️-architecture)
+- [⚙️ Tech Stack](#️-tech-stack)
 - [🚀 Getting Started](#-getting-started)
-- [⚙️ Configuration](#-configuration)
+- [⚙️ Configuration](#️-configuration)
 - [💬 Usage](#-usage)
 - [🧪 Testing](#-testing)
 - [📡 API Reference](#-api-reference)
@@ -413,9 +413,9 @@ Built using [FastAPI](https://fastapi.tiangolo.com/), [React](https://react.dev/
 **Let people speak. Let the service get done.**
 
 <p>
-  <a href="#-overview">Overview</a> •
-  <a href="#-product-preview">Screenshots</a> •
-  <a href="#-architecture">Architecture</a> •
+  <a href="#️-overview">Overview</a> •
+  <a href="#️-product-preview">Screenshots</a> •
+  <a href="#️-architecture">Architecture</a> •
   <a href="#-getting-started">Setup</a> •
   <a href="https://github.com/shohel-dev/AwaazDesk/issues">Report an Issue</a>
 </p>
