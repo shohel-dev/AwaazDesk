@@ -2,6 +2,7 @@ export type VoiceConversationState =
   | "idle"
   | "listening"
   | "user_speaking"
+  | "transcribing"
   | "processing"
   | "assistant_speaking"
   | "interruption_detected"
@@ -415,6 +416,14 @@ export class FullDuplexStateMachine {
   beginUserSpeech(): VoiceConversationState {
     if (this.isPaused) return this.state;
     this.state = "user_speaking";
+    return this.state;
+  }
+
+  beginTranscribing(): VoiceConversationState {
+    if (this.isPaused) return this.state;
+    if (this.state === "user_speaking" || this.state === "listening") {
+      this.state = "transcribing";
+    }
     return this.state;
   }
 

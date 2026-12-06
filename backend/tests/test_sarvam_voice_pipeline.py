@@ -771,4 +771,84 @@ def test_phase5_conversation_intelligence_and_natural_prosody() -> None:
     assert "loudness" not in v3_only
 
 
+def test_sarvam_ws_session_end_event_and_multi_turn_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Sarvam session.end maps to session_end and consecutive final turns stay alive on one WS."""
+    from app.services.asr_provider import parse_sarvam_ws_event
+
+    parsed = parse_sarvam_ws_event(
+        {"event": "session.end", "request_id": "req_end_1"},
+        language_hint="en-IN",
+    )
+    assert parsed is not None
+    assert parsed["kind"] == "session_end"
+    assert parsed["request_id"] == "req_end_1"
+
+    cfg = _sarvam_settings()
+    monkeypatch.setattr(main, "settings", cfg)
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.sent_end = False
+            self.first_partial_ms = 80
+            self.reconnect_count = 0
+
+        async def connect(self) -> None:
+            return None
+
+        async def send_audio_chunk(self, pcm_bytes: bytes) -> None:
+            _ = pcm_bytes
+
+        async def send_end(self) -> None:
+            self.sent_end = True
+
+        async def close(self, send_end: bool = False) -> None:
+            _ = send_end
+            return None
+
+        async def iter_events(self):
+            import asyncio
+
+            await asyncio.sleep(0.02)
+            yield {
+                "kind": "final",
+                "transcript": "Hello",
+                "detected_language": "English",
+                "bcp47": "en-IN",
+                "confidence": 0.96,
+                "code_mixed": False,
+                "latency_ms": 120,
+            }
+            yield {
+                "kind": "final",
+                "transcript": "Book appointment for tomorrow",
+                "detected_language": "English",
+                "bcp47": "en-IN",
+                "confidence": 0.95,
+                "code_mixed": False,
+                "latency_ms": 140,
+            }
+            yield {"kind": "session_end", "request_id": "req_end_2"}
+            await asyncio.sleep(0.1)
+
+    fake_session = FakeSession()
+    real_provider = SarvamSaarasASRProvider(cfg)
+    monkeypatch.setattr(real_provider, "open_realtime_session", lambda **kwargs: fake_session)
+    monkeypatch.setattr(main, "get_asr_provider", lambda _cfg: real_provider)
+    client = TestClient(main.app)
+    with client.websocket_connect("/api/voice/asr/ws?session_id=ws-multi-1&language_code=en-IN") as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        ws.send_bytes(b"\x00\x00" * 320)
+        msg1 = ws.receive_json()
+        assert msg1["type"] == "final"
+        assert msg1["transcript"] == "Hello"
+        msg2 = ws.receive_json()
+        assert msg2["type"] == "final"
+        assert msg2["transcript"] == "Book appointment for tomorrow"
+        msg3 = ws.receive_json()
+        assert msg3["type"] == "session_end"
+        assert msg3["request_id"] == "req_end_2"
+        assert fake_session.sent_end is False
+
+
 

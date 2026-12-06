@@ -95,6 +95,13 @@ def parse_sarvam_ws_event(
             "raw": payload,
         }
 
+    if event_name == "session.end":
+        return {
+            "kind": "session_end",
+            "request_id": payload.get("request_id"),
+            "raw": payload,
+        }
+
     if event_name in {"speech.start", "vad.speech_start"} or (
         legacy_type == "events"
         and str((payload.get("data") or {}).get("signal_type", "")).upper() == "START_SPEECH"
@@ -528,7 +535,7 @@ class SarvamRealtimeSession:
                         parsed["dedup_key"] = key
                         parsed["latency_ms"] = self.final_ms
                         yield parsed
-                    elif kind in {"vad", "session_begin", "error"}:
+                    elif kind in {"vad", "session_begin", "session_end", "error"}:
                         yield parsed
                 # Normal server close / EOF
                 return

@@ -186,6 +186,31 @@ export function VoiceReceptionist({
       turnSeqRef.current += 1;
       const mySeq = turnSeqRef.current;
       const engineTurnSeq = notifyProcessingRef.current();
+      const submittedText =
+        trimmed || (explicitAction === "confirm" ? "Confirm" : "Cancel");
+      const optimisticId = -mySeq;
+
+      // Immediately surface the user's message in the conversation stream before backend latency.
+      const optimisticLanguage =
+        languageOption === "hi-IN"
+          ? "Hindi"
+          : languageOption === "mr-IN"
+            ? "Marathi"
+            : languageOption === "hinglish"
+              ? "Hinglish"
+              : "English";
+      setTranscript((prev) => [
+        ...prev,
+        {
+          id: optimisticId,
+          speaker: "patient",
+          language: optimisticLanguage,
+          text: submittedText,
+          intent: "unknown",
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      notifyMessageSubmittedRef.current(submittedText.length);
 
       setSubmitting(true);
       setApiError(null);
@@ -193,7 +218,7 @@ export function VoiceReceptionist({
         const res = await sendVoiceTurn(
           {
             session_id: sessionId,
-            message: trimmed || (explicitAction === "confirm" ? "Confirm" : "Cancel"),
+            message: submittedText,
             language_code: languageOption,
             input_mode: inputMode,
             explicit_action: explicitAction ?? null,
@@ -209,6 +234,7 @@ export function VoiceReceptionist({
           return;
         }
 
+        notifyAssistantResponseRef.current(res.assistant_reply.length);
         setTranscript(res.transcript);
         setPendingConfirmation(res.pending_confirmation ?? null);
         setSourceCitation(res.source_citation ?? null);
@@ -245,6 +271,8 @@ export function VoiceReceptionist({
         if (controller.signal.aborted || mySeq !== turnSeqRef.current) {
           return;
         }
+        setTranscript((prev) => prev.filter((item) => item.id !== optimisticId));
+        notifyTurnFailedRef.current();
         setApiError(
           err instanceof Error
             ? err.message
@@ -256,7 +284,7 @@ export function VoiceReceptionist({
         }
       }
     },
-    [languageOption, onDatabaseChanged, pendingConfirmation?.idempotency_key, sessionId]
+    [languageOption, loadTelephonyStatus, onDatabaseChanged, pendingConfirmation?.idempotency_key, sessionId]
   );
 
   const voice = useVoiceEngine({
@@ -276,6 +304,15 @@ export function VoiceReceptionist({
 
   const notifyProcessingRef = useRef(voice.notifyProcessingStart);
   notifyProcessingRef.current = voice.notifyProcessingStart;
+
+  const notifyMessageSubmittedRef = useRef(voice.notifyMessageSubmitted);
+  notifyMessageSubmittedRef.current = voice.notifyMessageSubmitted;
+
+  const notifyAssistantResponseRef = useRef(voice.notifyAssistantResponseReceived);
+  notifyAssistantResponseRef.current = voice.notifyAssistantResponseReceived;
+
+  const notifyTurnFailedRef = useRef(voice.notifyTurnFailed);
+  notifyTurnFailedRef.current = voice.notifyTurnFailed;
 
   useEffect(() => {
     let cancelled = false;
@@ -526,19 +563,27 @@ export function VoiceReceptionist({
             <p className="mt-4 text-sm font-bold text-slate-900">
               {!voice.recognitionSupported
                 ? "Microphone unavailable in this browser"
-                : voice.status === "listening"
-                  ? "Listening — Tap square to finish"
-                  : submitting
-                    ? "Processing — Checking clinic records..."
-                    : voice.isSpeaking
-                      ? "Speaking — Tap Stop Speaking to interrupt"
-                      : voice.error?.kind === "permission-denied"
-                        ? "Microphone permission denied"
-                        : voice.error?.kind === "network-unavailable"
-                          ? "Network/service unavailable"
-                          : voice.status === "error"
-                            ? "Recognition failed — Try again"
-                            : "Idle — Tap microphone to speak"}
+                : voice.conversationState === "user_speaking"
+                  ? "User Speaking — Mic audio active"
+                  : voice.conversationState === "transcribing"
+                    ? "Transcribing — Converting speech to text..."
+                    : submitting || voice.conversationState === "processing"
+                      ? "Processing — Checking clinic records..."
+                      : voice.isSpeaking || voice.conversationState === "assistant_speaking"
+                        ? "Speaking — Tap Stop Speaking to interrupt"
+                        : voice.conversationState === "recovering"
+                          ? "Reconnecting voice stream..."
+                          : voice.status === "listening"
+                            ? voice.conversationActive
+                              ? "Listening — Hands-free ready"
+                              : "Listening — Tap square to finish"
+                            : voice.error?.kind === "permission-denied"
+                              ? "Microphone permission denied"
+                              : voice.error?.kind === "network-unavailable"
+                                ? "Network/service unavailable"
+                                : voice.status === "error"
+                                  ? "Recognition failed — Try again"
+                                  : "Idle — Tap microphone to speak"}
             </p>
             <p className="mt-1 text-xs text-slate-600">
               {voice.backendAsrActive
@@ -552,7 +597,10 @@ export function VoiceReceptionist({
             <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px]" role="status" aria-live="polite">
               <span
                 className={`rounded-full border px-2.5 py-0.5 font-semibold transition-colors ${
-                  voice.status === "listening" && !submitting && !voice.isSpeaking
+                  voice.status === "listening" &&
+                  !submitting &&
+                  !voice.isSpeaking &&
+                  voice.conversationState !== "transcribing"
                     ? "border-emerald-500 bg-emerald-600 text-white"
                     : "border-[#E6E1D8] bg-[#FAF8F5] text-slate-500"
                 }`}
@@ -561,7 +609,9 @@ export function VoiceReceptionist({
               </span>
               <span
                 className={`rounded-full border px-2.5 py-0.5 font-semibold transition-colors ${
-                  submitting
+                  submitting ||
+                  voice.conversationState === "transcribing" ||
+                  voice.conversationState === "processing"
                     ? "border-amber-500 bg-amber-500 text-white"
                     : "border-[#E6E1D8] bg-[#FAF8F5] text-slate-500"
                 }`}

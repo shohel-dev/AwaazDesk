@@ -493,3 +493,68 @@ test("VAD extends silence timeout to 2-3s during phone capture without altering 
   assert.equal(phoneDedup.shouldProcess("981321", true), true);
   assert.equal(phoneDedup.shouldProcess("981321", true), false);
 });
+
+test("Hands-free state machine transitions through transcribing and recovers cleanly across consecutive turns", () => {
+  const fsm = new FullDuplexStateMachine();
+  assert.equal(fsm.state, "idle");
+  assert.equal(fsm.conversationActive, false);
+
+  // Start hands-free conversation -> listening
+  assert.equal(fsm.startConversation(), "listening");
+  assert.equal(fsm.conversationActive, true);
+  assert.equal(fsm.isPaused, false);
+
+  // Turn 1: user speaks -> speech ends -> transcribing -> message submitted -> processing -> TTS -> listening
+  assert.equal(fsm.beginUserSpeech(), "user_speaking");
+  assert.equal(fsm.beginTranscribing(), "transcribing");
+  const t1 = fsm.beginProcessingNewTurn();
+  assert.equal(fsm.state, "processing");
+  assert.equal(fsm.canStartTtsForTurn(t1, "tts-turn-1"), true);
+  assert.equal(fsm.state, "assistant_speaking");
+  assert.equal(fsm.finishAssistantPlayback("tts-turn-1"), "listening");
+
+  // Turn 2: empty transcript or ASR timeout recovers to listening instead of getting stuck in user_speaking
+  assert.equal(fsm.beginUserSpeech(), "user_speaking");
+  assert.equal(fsm.beginTranscribing(), "transcribing");
+  assert.equal(fsm.resumeListening(), "listening");
+
+  // Turn 3: successful second spoken message proceeds cleanly
+  assert.equal(fsm.beginUserSpeech(), "user_speaking");
+  assert.equal(fsm.beginTranscribing(), "transcribing");
+  const t2 = fsm.beginProcessingNewTurn();
+  assert.ok(t2 > t1);
+  assert.equal(fsm.state, "processing");
+  assert.equal(fsm.canStartTtsForTurn(t2, "tts-turn-2"), true);
+  assert.equal(fsm.finishAssistantPlayback("tts-turn-2"), "listening");
+
+  // Pause and End behavior
+  assert.equal(fsm.pauseListening(), "idle");
+  assert.equal(fsm.conversationActive, true);
+  assert.equal(fsm.isPaused, true);
+  const ended = fsm.endConversation();
+  assert.equal(ended.state, "idle");
+  assert.equal(fsm.conversationActive, false);
+});
+
+test("VAD detects consecutive user turns cleanly without sticking in user_speaking", () => {
+  const vad = new VadInterruptionEngine();
+  const nSamples = 1024;
+  const speechFrame = makeSineSpeechFrame(0.09);
+  const silenceFrame = new Float32Array(nSamples);
+
+  // Turn 1 speech -> silence -> utterance_end
+  vad.evaluate(speechFrame, 1000, { assistantSpeaking: false });
+  const active1 = vad.evaluate(speechFrame, 1080, { assistantSpeaking: false });
+  assert.equal(active1.kind, "speech_active");
+  vad.evaluate(silenceFrame, 1200, { assistantSpeaking: false });
+  const end1 = vad.evaluate(silenceFrame, 2100, { assistantSpeaking: false });
+  assert.equal(end1.kind, "utterance_end");
+
+  // Turn 2 speech after turn 1 -> speech_active again -> silence -> utterance_end
+  vad.evaluate(speechFrame, 3000, { assistantSpeaking: false });
+  const active2 = vad.evaluate(speechFrame, 3080, { assistantSpeaking: false });
+  assert.equal(active2.kind, "speech_active");
+  vad.evaluate(silenceFrame, 3200, { assistantSpeaking: false });
+  const end2 = vad.evaluate(silenceFrame, 4100, { assistantSpeaking: false });
+  assert.equal(end2.kind, "utterance_end");
+});

@@ -250,10 +250,33 @@ export function useVoiceEngine({
   const phoneWindowMsRef = useRef(25000);
   const phoneAccRef = useRef(new PhoneUtteranceAccumulator());
   const phoneFlushTimerRef = useRef<number | null>(null);
+  const asrTimeoutTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const latestPartialRef = useRef("");
+  const [voicePipelineEvents, setVoicePipelineEvents] = useState<string[]>([]);
   const onFinalRef = useRef(onFinalTranscript);
   onFinalRef.current = onFinalTranscript;
   const startBrowserRecognitionRef = useRef<() => void>(() => {});
   const openSarvamSocketRef = useRef<() => void>(() => {});
+
+  const emitVoiceEvent = useCallback((eventName: string, detail?: string) => {
+    const entry = detail ? `${eventName}: ${detail}` : eventName;
+    if (typeof console !== "undefined" && typeof console.debug === "function") {
+      console.debug("[AwaazDesk Voice]", entry);
+    }
+    setVoicePipelineEvents((prev) => [...prev.slice(-14), entry]);
+  }, []);
+
+  const clearAsrWatchdogs = useCallback(() => {
+    if (asrTimeoutTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(asrTimeoutTimerRef.current);
+      asrTimeoutTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
 
   const syncMachineState = useCallback(() => {
     const m = stateMachineRef.current;
@@ -534,6 +557,7 @@ export function useVoiceEngine({
           if (runId === speechRunIdRef.current) {
             if (assistantPlaybackStartedAtRef.current === null) {
               assistantPlaybackStartedAtRef.current = performance.now();
+              emitVoiceEvent("tts_playback_started", "browser");
             }
             isSpeakingRef.current = true;
             setIsSpeaking(true);
@@ -588,6 +612,10 @@ export function useVoiceEngine({
 
       if (speechMuted || !text.trim()) {
         stateMachineRef.current.finishAssistantPlayback(ttsId);
+        if (handsFreeActiveRef.current) {
+          stateMachineRef.current.resumeListening();
+          emitVoiceEvent("listening_restarted", "muted");
+        }
         syncMachineState();
         setIsSpeaking(false);
         return;
@@ -647,8 +675,11 @@ export function useVoiceEngine({
           return;
         }
         syncMachineState();
-        if (handsFreeActiveRef.current && backendAsrActive && !wsRef.current) {
-          openSarvamSocketRef.current();
+        if (handsFreeActiveRef.current) {
+          emitVoiceEvent("listening_restarted", "after_tts");
+          if (backendAsrActive && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
+            openSarvamSocketRef.current();
+          }
         }
       };
 
@@ -675,6 +706,7 @@ export function useVoiceEngine({
           audioElRef.current = audio;
           audio.onplay = () => {
             assistantPlaybackStartedAtRef.current = performance.now();
+            emitVoiceEvent("tts_playback_started", bcp47);
           };
           audio.onended = finishBackendPlayback;
           audio.onerror = finishBackendPlayback;
@@ -701,6 +733,8 @@ export function useVoiceEngine({
   );
 
   const releaseAudioHardware = useCallback((sendTurnEnd = false) => {
+    clearAsrWatchdogs();
+    latestPartialRef.current = "";
     if (scriptNodeRef.current) {
       scriptNodeRef.current.disconnect();
       scriptNodeRef.current.onaudioprocess = null;
@@ -746,14 +780,8 @@ export function useVoiceEngine({
   const stopRealtimeStreaming = useCallback(
     (sendTurnEnd = true) => {
       if (sendTurnEnd && handsFreeActiveRef.current) {
-        // Keep hardware mic alive in hands-free mode, only flush current WS turn
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          try {
-            wsRef.current.send(JSON.stringify({ type: "end" }));
-          } catch {
-            // Ignore send error
-          }
-        }
+        // Keep both mic hardware and the persistent Sarvam WS alive in hands-free mode
+        // (sending {"type": "end"} triggers session.end on Sarvam).
         return;
       }
       releaseAudioHardware(sendTurnEnd);
@@ -893,7 +921,8 @@ export function useVoiceEngine({
   }, [languageOption, sessionId, stopSpeaking, syncMachineState]);
 
   const attachContinuousVadMonitor = useCallback(
-    (stream: MediaStream, activeWs?: WebSocket | null) => {
+    (stream: MediaStream, _activeWs?: WebSocket | null) => {
+      void _activeWs;
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -948,24 +977,78 @@ export function useVoiceEngine({
           !isSpeakingRef.current &&
           stateMachineRef.current.state === "listening"
         ) {
+          latestPartialRef.current = "";
+          clearAsrWatchdogs();
           stateMachineRef.current.beginUserSpeech();
           syncMachineState();
-        } else if (evalRes.kind === "utterance_end" && backendAsrActive) {
-          const sock = activeWs ?? wsRef.current;
-          if (sock && sock.readyState === WebSocket.OPEN) {
-            try {
-              sock.send(JSON.stringify({ type: "end" }));
-            } catch {
-              // Ignore flush errors
+          emitVoiceEvent("speech_detected");
+        } else if (evalRes.kind === "utterance_end") {
+          emitVoiceEvent("speech_ended");
+          if (backendAsrActive && !handsFreeActiveRef.current) {
+            const sock = wsRef.current;
+            if (sock && sock.readyState === WebSocket.OPEN) {
+              try {
+                sock.send(JSON.stringify({ type: "end" }));
+              } catch {
+                // Ignore flush errors
+              }
             }
+          }
+          if (
+            handsFreeActiveRef.current &&
+            !isSpeakingRef.current &&
+            stateMachineRef.current.state === "user_speaking"
+          ) {
+            stateMachineRef.current.beginTranscribing();
+            syncMachineState();
+            emitVoiceEvent("transcription_started");
+            clearAsrWatchdogs();
+            asrTimeoutTimerRef.current = window.setTimeout(() => {
+              asrTimeoutTimerRef.current = null;
+              const fallbackPartial = latestPartialRef.current.trim();
+              latestPartialRef.current = "";
+              if (fallbackPartial && !phoneCaptureActiveRef.current) {
+                const dedupKey = `partial-timeout-${Date.now()}`;
+                if (dedupRef.current.shouldProcess(fallbackPartial, true, dedupKey)) {
+                  const normalized = normalizeRecognizedSpeech(fallbackPartial, languageOption);
+                  const textToSend = normalized || fallbackPartial;
+                  setRawRecognizedText(textToSend);
+                  setLastRecognizedText(textToSend);
+                  setLiveTranscript("");
+                  emitVoiceEvent(
+                    "transcription_received",
+                    `${textToSend.length} chars (partial fallback)`
+                  );
+                  stateMachineRef.current.beginProcessingNewTurn();
+                  syncMachineState();
+                  onFinalRef.current(textToSend, fallbackPartial);
+                  return;
+                }
+              }
+              if (
+                stateMachineRef.current.state === "transcribing" ||
+                stateMachineRef.current.state === "user_speaking"
+              ) {
+                stateMachineRef.current.resumeListening();
+                syncMachineState();
+                setLiveTranscript("Didn't catch that clearly — please speak again.");
+                emitVoiceEvent("listening_restarted", "asr_timeout_recovery");
+              }
+            }, 4500);
           }
         }
 
-        const sock = activeWs ?? wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN && !isSpeakingRef.current) {
-          const pcm16 = downsampleFloat32ToPcm16(samples, ctx.sampleRate, 16000);
-          if (pcm16.length > 0) {
-            sock.send(pcm16.buffer);
+        const sock = wsRef.current;
+        if (sock && sock.readyState === WebSocket.OPEN) {
+          if (!isSpeakingRef.current) {
+            const pcm16 = downsampleFloat32ToPcm16(samples, ctx.sampleRate, 16000);
+            if (pcm16.length > 0) {
+              sock.send(pcm16.buffer);
+            }
+          } else if (handsFreeActiveRef.current) {
+            // Stream digital silence while assistant TTS plays so Sarvam WS stays clocked with zero echo
+            const targetLen = Math.max(1, Math.round((samples.length * 16000) / ctx.sampleRate));
+            sock.send(new Int16Array(targetLen).buffer);
           }
         }
       };
@@ -974,12 +1057,23 @@ export function useVoiceEngine({
       processor.connect(silentSink);
       silentSink.connect(ctx.destination);
     },
-    [backendAsrActive, stopSpeaking, syncMachineState]
+    [
+      backendAsrActive,
+      clearAsrWatchdogs,
+      emitVoiceEvent,
+      languageOption,
+      stopSpeaking,
+      syncMachineState,
+    ]
   );
 
   const openSarvamSocket = useCallback(
     (stream: MediaStream) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN ||
+          wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
         return;
       }
       const wsUrl = buildAsrWebSocketUrl(API_BASE_URL, {
@@ -1011,10 +1105,21 @@ export function useVoiceEngine({
               : 999;
           if (msg.signal === "START_SPEECH" && isSpeakingRef.current && onsetAgeMs >= 250) {
             stopSpeaking();
+          } else if (
+            msg.signal === "END_SPEECH" &&
+            handsFreeActiveRef.current &&
+            !isSpeakingRef.current &&
+            stateMachineRef.current.state === "user_speaking"
+          ) {
+            emitVoiceEvent("speech_ended", "sarvam_vad");
+            stateMachineRef.current.beginTranscribing();
+            syncMachineState();
+            emitVoiceEvent("transcription_started", "sarvam_vad");
           }
         } else if (msgType === "partial") {
           const partial = String(msg.transcript || "").trim();
           if (partial) {
+            latestPartialRef.current = partial;
             setLiveTranscript(partial);
             if (
               isSpeakingRef.current &&
@@ -1030,9 +1135,35 @@ export function useVoiceEngine({
             }));
           }
         } else if (msgType === "final") {
+          clearAsrWatchdogs();
+          latestPartialRef.current = "";
           const captured = String(msg.transcript || "").trim();
+          if (!captured) {
+            if (
+              handsFreeActiveRef.current &&
+              !isSpeakingRef.current &&
+              (stateMachineRef.current.state === "user_speaking" ||
+                stateMachineRef.current.state === "transcribing")
+            ) {
+              stateMachineRef.current.resumeListening();
+              syncMachineState();
+              setLiveTranscript("Didn't catch speech — listening again...");
+              emitVoiceEvent("listening_restarted", "empty_transcript");
+            }
+            return;
+          }
           const dedupKey = typeof msg.dedup_key === "string" ? msg.dedup_key : null;
           if (!dedupRef.current.shouldProcess(captured, true, dedupKey)) {
+            if (
+              handsFreeActiveRef.current &&
+              !isSpeakingRef.current &&
+              (stateMachineRef.current.state === "user_speaking" ||
+                stateMachineRef.current.state === "transcribing")
+            ) {
+              stateMachineRef.current.resumeListening();
+              syncMachineState();
+              emitVoiceEvent("listening_restarted", "dedup_skip");
+            }
             return;
           }
           const uttClass = classifyTranscriptUtterance(captured, isSpeakingRef.current);
@@ -1041,6 +1172,15 @@ export function useVoiceEngine({
               ...prev,
               falseInterruptionRejectedCount: prev.falseInterruptionRejectedCount + 1,
             }));
+            if (
+              handsFreeActiveRef.current &&
+              !isSpeakingRef.current &&
+              (stateMachineRef.current.state === "user_speaking" ||
+                stateMachineRef.current.state === "transcribing")
+            ) {
+              stateMachineRef.current.resumeListening();
+              syncMachineState();
+            }
             return;
           }
           const normalized = normalizeRecognizedSpeech(captured, languageOption);
@@ -1075,6 +1215,7 @@ export function useVoiceEngine({
                 setStatus("idle");
                 releaseAudioHardware(false);
               }
+              emitVoiceEvent("transcription_received", "phone_digits");
               stateMachineRef.current.beginProcessingNewTurn();
               syncMachineState();
               onFinalRef.current(combined, combined);
@@ -1090,6 +1231,7 @@ export function useVoiceEngine({
                 setStatus("idle");
                 releaseAudioHardware(false);
               }
+              emitVoiceEvent("transcription_received", "phone_digits_flush");
               stateMachineRef.current.beginProcessingNewTurn();
               syncMachineState();
               onFinalRef.current(flushed, flushed);
@@ -1097,15 +1239,40 @@ export function useVoiceEngine({
             return;
           }
 
+          const finalText = normalized || captured;
           setLiveTranscript("");
           if (!handsFreeActiveRef.current) {
             setStatus("idle");
             releaseAudioHardware(false);
           }
+          emitVoiceEvent("transcription_received", `${finalText.length} chars`);
           stateMachineRef.current.beginProcessingNewTurn();
           syncMachineState();
-          onFinalRef.current(normalized || captured, captured);
+          onFinalRef.current(finalText, captured);
+        } else if (msgType === "session_end") {
+          clearAsrWatchdogs();
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+          }
+          if (handsFreeActiveRef.current && mediaStreamRef.current) {
+            if (
+              stateMachineRef.current.state === "user_speaking" ||
+              stateMachineRef.current.state === "transcribing"
+            ) {
+              stateMachineRef.current.resumeListening();
+              syncMachineState();
+            }
+            if (!reconnectTimerRef.current) {
+              reconnectTimerRef.current = window.setTimeout(() => {
+                reconnectTimerRef.current = null;
+                if (handsFreeActiveRef.current && mediaStreamRef.current) {
+                  openSarvamSocketRef.current();
+                }
+              }, 150);
+            }
+          }
         } else if (msgType === "error") {
+          clearAsrWatchdogs();
           releaseAudioHardware(false);
           setStatus("error");
           setLiveTranscript("");
@@ -1121,21 +1288,57 @@ export function useVoiceEngine({
       };
 
       ws.onerror = () => {
-        wsRef.current = null;
+        clearAsrWatchdogs();
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (!handsFreeActiveRef.current && mediaRecorderSupported) {
           releaseAudioHardware(false);
           void startMediaRecorderListening();
-        } else {
-          stateMachineRef.current.enterRecovering();
-          syncMachineState();
-          setLiveTranscript("Realtime WS interrupted — retrying or use typed input...");
+        } else if (handsFreeActiveRef.current && mediaStreamRef.current) {
+          if (
+            stateMachineRef.current.state === "user_speaking" ||
+            stateMachineRef.current.state === "transcribing" ||
+            stateMachineRef.current.state === "listening"
+          ) {
+            stateMachineRef.current.enterRecovering();
+            syncMachineState();
+          }
+          setLiveTranscript("Realtime voice connection interrupted — reconnecting...");
+          if (!reconnectTimerRef.current) {
+            reconnectTimerRef.current = window.setTimeout(() => {
+              reconnectTimerRef.current = null;
+              if (handsFreeActiveRef.current && mediaStreamRef.current) {
+                openSarvamSocketRef.current();
+              }
+            }, 400);
+          }
         }
       };
 
       ws.onclose = () => {
-        wsRef.current = null;
+        clearAsrWatchdogs();
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (!handsFreeActiveRef.current) {
           setStatus((prev) => (prev === "listening" ? "idle" : prev));
+        } else if (mediaStreamRef.current) {
+          if (
+            stateMachineRef.current.state === "user_speaking" ||
+            stateMachineRef.current.state === "transcribing"
+          ) {
+            stateMachineRef.current.resumeListening();
+            syncMachineState();
+          }
+          if (!reconnectTimerRef.current) {
+            reconnectTimerRef.current = window.setTimeout(() => {
+              reconnectTimerRef.current = null;
+              if (handsFreeActiveRef.current && mediaStreamRef.current) {
+                openSarvamSocketRef.current();
+              }
+            }, 300);
+          }
         }
         setLiveTranscript((prev) =>
           prev.startsWith("Connecting") || prev.startsWith("Hands-free") ? "" : prev
@@ -1143,12 +1346,27 @@ export function useVoiceEngine({
       };
 
       ws.onopen = () => {
-        attachContinuousVadMonitor(stream, ws);
+        if (!scriptNodeRef.current) {
+          attachContinuousVadMonitor(stream, ws);
+        }
         setStatus("listening");
+        if (
+          handsFreeActiveRef.current &&
+          (stateMachineRef.current.state === "idle" ||
+            stateMachineRef.current.state === "recovering" ||
+            stateMachineRef.current.state === "transcribing" ||
+            stateMachineRef.current.state === "user_speaking")
+        ) {
+          stateMachineRef.current.resumeListening();
+          syncMachineState();
+          emitVoiceEvent("listening_restarted", "ws_open");
+        }
       };
     },
     [
       attachContinuousVadMonitor,
+      clearAsrWatchdogs,
+      emitVoiceEvent,
       languageOption,
       mediaRecorderSupported,
       releaseAudioHardware,
@@ -1403,7 +1621,9 @@ export function useVoiceEngine({
       if (!handsFreeActiveRef.current) {
         setStatus("idle");
       }
+      clearAsrWatchdogs();
       setLiveTranscript("");
+      emitVoiceEvent("transcription_received", `${(normalized || captured).length} chars`);
       stateMachineRef.current.beginProcessingNewTurn();
       syncMachineState();
       onFinalRef.current(normalized || captured, captured);
@@ -1456,6 +1676,7 @@ export function useVoiceEngine({
       }
       stateMachineRef.current.startConversation();
       syncMachineState();
+      emitVoiceEvent("microphone_started", "browser_asr");
       startBrowserRecognitionOnce();
       return true;
     }
@@ -1469,6 +1690,7 @@ export function useVoiceEngine({
       setAudioProcessingInfo(inspectAudioTrackProcessing(stream.getAudioTracks()[0]));
       stateMachineRef.current.startConversation();
       syncMachineState();
+      emitVoiceEvent("microphone_started", backendAsrActive ? "sarvam_ws" : "browser_asr");
 
       if (backendAsrActive && typeof WebSocket !== "undefined") {
         openSarvamSocket(stream);
@@ -1496,6 +1718,7 @@ export function useVoiceEngine({
   }, [
     attachContinuousVadMonitor,
     backendAsrActive,
+    emitVoiceEvent,
     openSarvamSocket,
     releaseAudioHardware,
     startBrowserRecognitionOnce,
@@ -1505,6 +1728,7 @@ export function useVoiceEngine({
   ]);
 
   const pauseListening = useCallback(() => {
+    clearAsrWatchdogs();
     stateMachineRef.current.pauseListening();
     syncMachineState();
     cleanupBackendAudio();
@@ -1516,13 +1740,14 @@ export function useVoiceEngine({
     releaseAudioHardware(false);
     setStatus("idle");
     setLiveTranscript("");
-  }, [cleanupBackendAudio, releaseAudioHardware, syncMachineState]);
+  }, [cleanupBackendAudio, clearAsrWatchdogs, releaseAudioHardware, syncMachineState]);
 
   const resumeListening = useCallback(async () => {
     await startConversation();
   }, [startConversation]);
 
   const endConversation = useCallback(() => {
+    clearAsrWatchdogs();
     clearPhoneFlushTimer();
     phoneAccRef.current.resetWindow();
     endAfterPlaybackRef.current = false;
@@ -1541,7 +1766,7 @@ export function useVoiceEngine({
     releaseAudioHardware(false);
     setStatus("idle");
     setLiveTranscript("");
-  }, [backendTtsActive, cleanupBackendAudio, releaseAudioHardware, sessionId, syncMachineState]);
+  }, [backendTtsActive, cleanupBackendAudio, clearAsrWatchdogs, releaseAudioHardware, sessionId, syncMachineState]);
 
   const startListening = useCallback(() => {
     if (backendAsrActive && typeof WebSocket !== "undefined") {
@@ -1592,6 +1817,35 @@ export function useVoiceEngine({
     };
   }, [cleanupBackendAudio, releaseAudioHardware]);
 
+  const notifyMessageSubmitted = useCallback(
+    (charCount?: number) => {
+      emitVoiceEvent("message_submitted", charCount ? `${charCount} chars` : undefined);
+    },
+    [emitVoiceEvent]
+  );
+
+  const notifyAssistantResponseReceived = useCallback(
+    (charCount?: number) => {
+      emitVoiceEvent(
+        "assistant_response_received",
+        charCount ? `${charCount} chars` : undefined
+      );
+    },
+    [emitVoiceEvent]
+  );
+
+  const notifyTurnFailed = useCallback(() => {
+    clearAsrWatchdogs();
+    if (handsFreeActiveRef.current) {
+      stateMachineRef.current.resumeListening();
+      syncMachineState();
+      emitVoiceEvent("listening_restarted", "turn_error_recovery");
+    } else {
+      stateMachineRef.current.endConversation();
+      syncMachineState();
+    }
+  }, [clearAsrWatchdogs, emitVoiceEvent, syncMachineState]);
+
   return {
     backendAsrActive,
     backendTtsActive,
@@ -1607,6 +1861,7 @@ export function useVoiceEngine({
     micStreamActive,
     audioProcessingInfo,
     voiceMetrics,
+    voicePipelineEvents,
     refreshVoices,
     status,
     liveTranscript,
@@ -1631,6 +1886,9 @@ export function useVoiceEngine({
     resumeListening,
     endConversation,
     notifyProcessingStart,
+    notifyMessageSubmitted,
+    notifyAssistantResponseReceived,
+    notifyTurnFailed,
     startListening,
     stopListening,
     speak,

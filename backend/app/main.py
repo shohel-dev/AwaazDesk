@@ -565,6 +565,8 @@ async def realtime_asr_websocket(websocket: WebSocket) -> None:
             kind = ev["kind"]
             if kind == "session_begin":
                 await websocket.send_json({"type": "session_begin", "request_id": ev.get("request_id")})
+            elif kind == "session_end":
+                await websocket.send_json({"type": "session_end", "request_id": ev.get("request_id")})
             elif kind == "vad":
                 tts_cancelled = False
                 if ev["signal"] == "START_SPEECH" and session_id:
