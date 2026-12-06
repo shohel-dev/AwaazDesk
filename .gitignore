@@ -1,0 +1,37 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# SQLite databases & local logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+.vite/
+
+# Local AI tooling, scratch artifacts & OS files
+.claude/
+.cursor/
+.gemini/
+.opencode/
+.unslop-anything/
+artifacts/
+.DS_Store
+Thumbs.db
