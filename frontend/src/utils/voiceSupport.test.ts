@@ -559,14 +559,13 @@ test("VAD detects consecutive user turns cleanly without sticking in user_speaki
   assert.equal(end2.kind, "utterance_end");
 });
 
-test("Hinglish mobile-number prompt and grouped phone readback are preserved without truncation across 4 turns", () => {
+test("Hinglish phone-number prompt and grouped phone readback are preserved without truncation across 4 turns", () => {
   const prompt =
-    "Thanks Rahul. Apna 10-digit mobile number boliye. Aap use parts mein bhi bata sakte hain.";
+    "Thanks Rahul. Apna phone number boliye.";
   const chunks = prepareSpeechChunks(prompt, "Hinglish");
-  assert.equal(chunks.length, 3);
+  assert.equal(chunks.length, 2);
   assert.equal(chunks[0], "Thanks Rahul.");
-  assert.equal(chunks[1], "Apna 10-digit mobile number boliye.");
-  assert.equal(chunks[2], "Aap use parts mein bhi bata sakte hain.");
+  assert.equal(chunks[1], "Apna phone number boliye.");
   assert.equal(renderSpokenText(prompt, "Hinglish"), prompt);
 
   const confirmText =

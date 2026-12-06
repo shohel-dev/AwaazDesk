@@ -18,6 +18,13 @@ import httpx
 
 from app.config import Settings
 from app.schemas import ExtractedEntities, IntentType, LanguageLabel, StructuredIntentResult
+from app.services.doctor_knowledge import (
+    detect_requested_specialty,
+    extract_explicit_unmatched_doctor_name,
+    has_doctor_pronoun_reference,
+    is_specialization_question,
+    match_doctors_by_specialty,
+)
 from app.services.patient_validation import (
     NAME_TRAILING_SUFFIXES,
     NON_NAME_WORDS,
@@ -1056,6 +1063,31 @@ class DeterministicDemoLLMProvider(LLMProvider):
             doctor_candidates,
             doctor_match_type,
         ) = _extract_doctor_matches_with_type(cleaned_utterance, doctors)
+        requested_specialty, _ = detect_requested_specialty(cleaned_utterance)
+        explicit_doctor_matched = bool(
+            doctor_name and doctor_match_type in ("exact", "partial", "fuzzy")
+        )
+        if requested_specialty and not doctor_name and not doctor_ambiguous:
+            spec_matches = match_doctors_by_specialty(requested_specialty, doctors)
+            if len(spec_matches) == 1:
+                doctor_id = int(spec_matches[0]["id"])
+                doctor_name = str(spec_matches[0]["name"])
+                doctor_match_type = "specialty"
+            elif len(spec_matches) > 1:
+                doctor_ambiguous = True
+                doctor_candidates = [str(d["name"]) for d in spec_matches]
+        unmatched_doctor_name = (
+            extract_explicit_unmatched_doctor_name(cleaned_utterance)
+            if not doctor_name and not doctor_ambiguous and not requested_specialty
+            else None
+        )
+        # Guard against generic Devanagari/English non-name words accidentally captured after "doctor"
+        if unmatched_doctor_name and any(
+            w in lowered for w in ("book", "appointment", "अपॉइंटमेंट", "बुक")
+        ) and not any(p in lowered for p in ("dr.", "डॉ.", "specialist", "specialization")):
+            unmatched_doctor_name = None
+        is_spec_question = is_specialization_question(cleaned_utterance)
+        has_doc_pronoun = has_doctor_pronoun_reference(cleaned_utterance)
         (
             appt_date,
             date_conf,
@@ -1114,6 +1146,9 @@ class DeterministicDemoLLMProvider(LLMProvider):
                     "booking reference", "batch",
                 )
             )
+            or is_spec_question
+            or bool(requested_specialty)
+            or bool(unmatched_doctor_name)
             or (any(w in lowered for w in ("badalna", "postpone", "वेळ बदला")) and not is_booking_date_correction)
         )
 
@@ -1215,6 +1250,7 @@ class DeterministicDemoLLMProvider(LLMProvider):
                 "timing", "timings", "hours", "slot", "available", "availability",
                 "address", "location", "fee", "question", "sawal", "poochne", "poochna",
                 "queue", "token", "naam", "name", "booking reference", "batch",
+                "specialist", "specialization", "specialize", "specializes", "kis cheez",
                 "change time", "reschedule", "time badal", "dusra time", "alag time",
             )
         )
@@ -1403,12 +1439,16 @@ class DeterministicDemoLLMProvider(LLMProvider):
                 and (time_slot or time_ambiguous or incomplete_time)
                 and not is_explicit_availability_question
                 and not is_doctor_timings_question
+                and not is_spec_question
             )
             or continuing_booking
         )
         is_doctor_availability = (
             is_explicit_availability_question
             or is_doctor_timings_question
+            or is_spec_question
+            or bool(requested_specialty)
+            or bool(unmatched_doctor_name)
             or bool(doctor_name)
             or any(
                 w in lowered
@@ -1463,10 +1503,12 @@ class DeterministicDemoLLMProvider(LLMProvider):
         elif continuing_lookup:
             intent = last_assistant.get("intent")  # type: ignore[assignment]
             query_scope = (lookup_state or {}).get("query_scope") or ("token" if intent == "queue_status" else "appointment_details")
-        elif is_explicit_availability_question or is_doctor_timings_question:
+        elif is_explicit_availability_question or is_doctor_timings_question or is_spec_question or unmatched_doctor_name:
             intent = "doctor_availability"
         elif is_booking_request:
             intent = "appointment_booking"
+        elif requested_specialty:
+            intent = "doctor_availability"
         elif "clinic" in lowered and is_clinic_info and not doctor_name:
             intent = "clinic_info"
         elif is_doctor_availability:
@@ -1490,12 +1532,27 @@ class DeterministicDemoLLMProvider(LLMProvider):
             if intent == "unknown" and (appt_date or date_conflict or incomplete_time or time_ambiguous or time_slot):
                 intent = "appointment_booking"
 
-        # Only inherit doctor from recent history when current utterance doesn't specify one and is a doctor/booking intent
-        if not doctor_name and not doctor_ambiguous and history and intent in (
-            "doctor_availability",
-            "appointment_booking",
-            "appointment_reschedule",
-            "appointment_cancel",
+        # Inherit doctor from booking_state or recent conversation history (patient & assistant) when needed
+        last_turn_unmatched = bool(
+            last_assistant
+            and any(
+                phrase in (last_assistant.get("text") or "").lower()
+                for phrase in ("not find", "nahi hain", "नहीं हैं", "नाहीत", "records mein")
+            )
+        )
+        if (
+            not doctor_name
+            and not doctor_ambiguous
+            and not requested_specialty
+            and not unmatched_doctor_name
+            and not (has_doc_pronoun and last_turn_unmatched)
+            and history
+            and intent in (
+                "doctor_availability",
+                "appointment_booking",
+                "appointment_reschedule",
+                "appointment_cancel",
+            )
         ):
             if booking_state and booking_state.get("selected_doctor_name"):
                 doctor_id = booking_state.get("selected_doctor_id")
@@ -1503,13 +1560,25 @@ class DeterministicDemoLLMProvider(LLMProvider):
                 doctor_match_type = "exact"
             else:
                 for item in reversed(history[-6:]):
-                    if item.get("speaker") == "patient":
-                        p_id, p_name, p_amb, _, p_kind = _extract_doctor_matches_with_type(item.get("text", ""), doctors)
-                        if p_name and not p_amb:
-                            doctor_id = p_id
-                            doctor_name = p_name
-                            doctor_match_type = p_kind  # type: ignore[assignment]
-                            break
+                    p_id, p_name, p_amb, _, p_kind = _extract_doctor_matches_with_type(
+                        item.get("text", ""), doctors
+                    )
+                    if p_name and not p_amb:
+                        doctor_id = p_id
+                        doctor_name = p_name
+                        doctor_match_type = p_kind  # type: ignore[assignment]
+                        break
+
+        doctor_query_kind: str = "none"
+        if intent == "doctor_availability":
+            if requested_specialty and not explicit_doctor_matched and not is_explicit_availability_question and not is_doctor_timings_question:
+                doctor_query_kind = "specialty_search"
+            elif is_spec_question:
+                doctor_query_kind = "specialization"
+            elif is_doctor_timings_question:
+                doctor_query_kind = "timings"
+            else:
+                doctor_query_kind = "availability"
 
         # Determine sub-kind for small_talk (goodbye, thanks, acknowledgement, repeat, compliment)
         small_talk_kind: str | None = None
@@ -1556,6 +1625,9 @@ class DeterministicDemoLLMProvider(LLMProvider):
             small_talk_kind=small_talk_kind,  # type: ignore[arg-type]
             explicit_language_request=_detect_explicit_language_request(cleaned_utterance),
             query_scope=query_scope,  # type: ignore[arg-type]
+            requested_specialty=requested_specialty,
+            doctor_query_kind=doctor_query_kind,  # type: ignore[arg-type]
+            unmatched_doctor_name=unmatched_doctor_name,
         )
 
         return (
@@ -1621,14 +1693,16 @@ class GeminiLLMProvider(LLMProvider):
             "Rules:\n"
             "1. Never diagnose diseases or prescribe medicines. If asked for medical advice/diagnosis/medicines, set safety_blocked=true.\n"
             "2. If medical emergency symptoms appear, set intent='emergency', emergency_escalated=true, safety_blocked=true.\n"
-            "3. Never invent clinic timings or execute DB writes; classify into one of: "
+            "3. Never invent clinic timings, doctors, or specializations, and never execute DB writes; classify into one of: "
             "greeting, small_talk, identity, capabilities, open_ended_help, voice_check, clinic_info, "
             "doctor_availability, appointment_booking, appointment_lookup, appointment_cancel, appointment_reschedule, "
-            "queue_status, emergency, human_handoff, unknown.\n"
+            "queue_status, emergency, human_handoff, unknown. Classify questions about doctor specializations or specialist availability "
+            "(e.g. eye doctor / gynecologist / 'kis cheez ke specialist' / pronoun follow-ups like 'unki specialization') as doctor_availability.\n"
             "4. Support Marathi, Hindi, Hinglish, and English. If selected speech language is 'hinglish', prefer language='Hinglish'.\n"
             f"5. Today is {today_iso}; tomorrow is {tomorrow_iso}. Output ISO YYYY-MM-DD for appointment_date when known.\n"
-            f"6. Available doctors: {json.dumps(clinic_context.get('doctors', []))}\n"
+            f"6. Available clinic doctors (strict source of truth): {json.dumps(clinic_context.get('doctors', []))}\n"
             f"7. Pending confirmation active: {has_pending_confirmation}; booking_step={workflow_step or 'none'}; lookup_step={lookup_step or 'none'}\n"
+            "8. Preserve conversational context from recent history so pronoun questions ('unki', 'woh', 'their') resolve to the active doctor.\n"
             "Return ONLY valid JSON matching keys: intent, language (Marathi|Hindi|Hinglish|English), "
             "confidence, entities {doctor_name, appointment_date, time_slot, new_time_slot, patient_name, patient_phone, reason}, "
             "confirmation_decision (confirm|decline|accept_alternative|none), safety_blocked (bool), emergency_escalated (bool), safety_reason (string|null)."
@@ -1733,6 +1807,9 @@ class GeminiLLMProvider(LLMProvider):
                 parsed.entities.doctor_ambiguous = det_res.entities.doctor_ambiguous
                 parsed.entities.doctor_candidates = det_res.entities.doctor_candidates
                 parsed.entities.doctor_match_type = det_res.entities.doctor_match_type
+            parsed.entities.requested_specialty = det_res.entities.requested_specialty
+            parsed.entities.doctor_query_kind = det_res.entities.doctor_query_kind
+            parsed.entities.unmatched_doctor_name = det_res.entities.unmatched_doctor_name
 
             if parsed.entities.patient_name:
                 parsed.entities.patient_name = validate_and_normalize_patient_name(parsed.entities.patient_name)
@@ -1759,6 +1836,11 @@ class GeminiLLMProvider(LLMProvider):
             if parsed.intent == "unknown" and det_res.intent != "unknown":
                 parsed.intent = det_res.intent
                 parsed.confidence = max(parsed.confidence, det_res.confidence)
+            if det_res.intent == "doctor_availability" and (
+                det_res.entities.doctor_query_kind in ("specialization", "specialty_search")
+                or det_res.entities.unmatched_doctor_name
+            ):
+                parsed.intent = "doctor_availability"
             if (
                 workflow_step in ("collecting_patient_name", "collecting_contact", "confirming_phone_number", "confirming_doctor", "offering_alternative")
                 and det_res.intent == "appointment_booking"

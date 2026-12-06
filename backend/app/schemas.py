@@ -99,6 +99,9 @@ class ExtractedEntities(BaseModel):
     small_talk_kind: Literal["goodbye", "thanks", "acknowledgement", "compliment", "repeat", "general"] | None = None
     explicit_language_request: LanguageLabel | None = None
     query_scope: Literal["general", "token", "reference", "appointment_details"] | None = None
+    requested_specialty: str | None = None
+    doctor_query_kind: Literal["availability", "specialization", "specialty_search", "timings", "none"] = "none"
+    unmatched_doctor_name: str | None = None
     reason: str | None = None
 
 

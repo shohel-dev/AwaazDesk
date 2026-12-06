@@ -405,7 +405,7 @@ def test_phase7_returning_patient_lookup_security_and_token_vs_reference() -> No
             "/api/voice/turn",
             json={"session_id": sid_unauth, "message": "Rahul Mane", "language_code": "hinglish", "input_mode": "voice"},
         ).json()
-        assert "mobile number" in u2["assistant_reply"].lower()
+        assert "phone number" in u2["assistant_reply"].lower()
         assert b1["token_number"] not in u2["assistant_reply"]
 
         # Wrong phone for Rahul Mane -> rejects verification
@@ -578,7 +578,7 @@ def test_phase7_telephony_caller_id_vs_withheld_and_browser_mode() -> None:
             json={"session_id": tel_alt, "message": "Nahi", "language_code": "hinglish", "input_mode": "voice"},
         ).json()
         assert alt_no["booking_state"]["workflow_step"] == "collecting_contact"
-        assert "mobile number" in alt_no["assistant_reply"].lower()
+        assert "phone number" in alt_no["assistant_reply"].lower()
 
         # 3. Withheld caller ID -> never fabricates number, asks directly
         call_wh = f"cidwh-{uuid.uuid4().hex[:6]}"

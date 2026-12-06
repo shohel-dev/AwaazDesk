@@ -860,7 +860,7 @@ def test_tts_complete_hinglish_prompt_phone_readback_and_ws_vad_onset_protection
         render_spoken_text as backend_render_spoken_text,
     )
 
-    prompt = "Thanks Rahul. Apna 10-digit mobile number boliye. Aap use parts mein bhi bata sakte hain."
+    prompt = "Thanks Rahul. Apna phone number boliye."
     assert backend_render_spoken_text(prompt, "hi-IN") == prompt
 
     confirm = "Aapki kal, 11 AM ki appointment Dr. Ananya Deshmukh ke saath (Rahul, 98765 43210) confirm kar doon?"

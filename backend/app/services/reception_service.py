@@ -54,6 +54,11 @@ from app.services.appointment_service import (
     reschedule_appointment_transaction,
     validate_and_prepare_booking,
 )
+from app.services.doctor_knowledge import (
+    build_doctor_specialization_reply,
+    build_specialty_match_reply,
+    match_doctors_by_specialty,
+)
 from app.services.llm_provider import (
     LLMProvider,
     STANDARD_SLOTS,
@@ -141,16 +146,23 @@ def _process_phone_capture(
         return None, None, False, "same_number_requested"
 
     def _zero_digit_prompt() -> str:
-        name_prefix = f"Thanks {person_name}. " if (entered_phone_step_fresh and person_name) else ""
-        name_prefix_hi = f"धन्यवाद {person_name}। " if (entered_phone_step_fresh and person_name) else ""
-        name_prefix_mr = f"धन्यवाद {person_name}. " if (entered_phone_step_fresh and person_name) else ""
+        if entered_phone_step_fresh and person_name:
+            return _localized(
+                lang,
+                {
+                    "English": f"Thanks, {person_name}. Please tell me your phone number.",
+                    "Hinglish": f"Thanks {person_name}. Apna phone number boliye.",
+                    "Hindi": f"धन्यवाद {person_name}। अपना फोन नंबर बताइए।",
+                    "Marathi": f"धन्यवाद {person_name}. तुमचा फोन नंबर सांगा.",
+                },
+            )
         return _localized(
             lang,
             {
-                "English": f"Thank you, {person_name}. Please say your 10-digit mobile number — you can also share it in parts.",
-                "Hinglish": f"{name_prefix}Apna 10-digit mobile number boliye. Aap use parts mein bhi bata sakte hain.",
-                "Hindi": f"{name_prefix_hi}अपना 10 अंकों का मोबाइल नंबर बोलिए। आप इसे टुकड़ों में भी बता सकते हैं।",
-                "Marathi": f"{name_prefix_mr}तुमचा १० अंकी मोबाईल नंबर सांगा. तुम्ही तो टप्प्याटप्प्यानेही सांगू शकता.",
+                "English": "Please tell me your phone number.",
+                "Hinglish": "Apna phone number boliye.",
+                "Hindi": "अपना फोन नंबर बताइए।",
+                "Marathi": "तुमचा फोन नंबर सांगा.",
             },
         )
 
@@ -216,10 +228,10 @@ def _process_phone_capture(
         reply = _localized(
             lang,
             {
-                "English": "Okay, I cleared those digits. Please start again with your 10-digit mobile number.",
-                "Hinglish": "Theek hai, pehle wale digits hata diye hain. Apna 10-digit mobile number shuru se bataiye.",
-                "Hindi": "ठीक है, पहले वाले अंक हटा दिए हैं। कृपया अपना 10 अंकों का मोबाइल नंबर शुरू से बताएं।",
-                "Marathi": "ठीक आहे, आधीचे अंक काढले आहेत. कृपया तुमचा १० अंकी मोबाईल नंबर सुरुवातीपासून सांगा.",
+                "English": "Okay, I cleared those digits. Please tell me your phone number again.",
+                "Hinglish": "Theek hai, pehle wale digits hata diye hain. Apna phone number shuru se bataiye.",
+                "Hindi": "ठीक है, पहले वाले अंक हटा दिए हैं। कृपया अपना फोन नंबर शुरू से बताएं।",
+                "Marathi": "ठीक आहे, आधीचे अंक काढले आहेत. कृपया तुमचा फोन नंबर सुरुवातीपासून सांगा.",
             },
         )
         return None, reply, False, "phone_capture_restarted"
@@ -304,10 +316,10 @@ def _process_phone_capture(
         reply = _localized(
             lang,
             {
-                "English": f"I received {len(raw_combined)} digits, whereas a mobile number has 10 digits. Please repeat your 10-digit mobile number.",
-                "Hinglish": f"Mujhe {len(raw_combined)} digits mile hain, jabki mobile number 10 digits ka hota hai. Kripya sahi 10-digit number dobara bataiye.",
-                "Hindi": f"मुझे {len(raw_combined)} अंक मिले हैं, जबकि मोबाइल नंबर 10 अंकों का होता है। कृपया सही 10 अंकों का नंबर दोबारा बताएं।",
-                "Marathi": f"मला {len(raw_combined)} अंक मिळाले आहेत, पण मोबाईल नंबर १० अंकी असतो. कृपया योग्य १० अंकी नंबर पुन्हा सांगा.",
+                "English": f"I received {len(raw_combined)} digits, please repeat your phone number.",
+                "Hinglish": f"Mujhe {len(raw_combined)} digits mile hain. Kripya apna sahi phone number dobara bataiye.",
+                "Hindi": f"मुझे {len(raw_combined)} अंक मिले हैं। कृपया अपना सही फोन नंबर दोबारा बताएं।",
+                "Marathi": f"मला {len(raw_combined)} अंक मिळाले आहेत. कृपया तुमचा योग्य फोन नंबर पुन्हा सांगा.",
             },
         )
         return None, reply, False, "overflow_phone_digits"
@@ -331,10 +343,10 @@ def _process_phone_capture(
         reply = _localized(
             lang,
             {
-                "English": "An Indian 10-digit mobile number must start with 6, 7, 8, or 9. Please repeat your mobile number.",
-                "Hinglish": "Indian 10-digit mobile number 6, 7, 8 ya 9 se shuru hona chahiye. Kripya sahi number dobara bataiye.",
-                "Hindi": "भारतीय 10 अंकों का मोबाइल नंबर 6, 7, 8 या 9 से शुरू होना चाहिए। कृपया सही नंबर दोबारा बताएं।",
-                "Marathi": "भारतीय १० अंकी मोबाईल नंबर ६, ७, ८ किंवा ९ ने सुरू होणे आवश्यक आहे. कृपया योग्य नंबर पुन्हा सांगा.",
+                "English": "An Indian mobile number must start with 6, 7, 8, or 9. Please repeat your phone number.",
+                "Hinglish": "Sahi Indian phone number 6, 7, 8 ya 9 se shuru hona chahiye. Kripya apna phone number dobara bataiye.",
+                "Hindi": "भारतीय फोन नंबर 6, 7, 8 या 9 से शुरू होना चाहिए। कृपया सही फोन नंबर दोबारा बताएं।",
+                "Marathi": "भारतीय फोन नंबर ६, ७, ८ किंवा ९ ने सुरू होणे आवश्यक आहे. कृपया तुमचा फोन नंबर पुन्हा सांगा.",
             },
         )
         return None, reply, False, "invalid_indian_mobile_prefix"
@@ -1475,10 +1487,10 @@ def handle_voice_turn(
                 reply = _localized(
                     lang,
                     {
-                        "English": "Okay, cleared the mobile number. Please share your 10-digit mobile number again.",
-                        "Hinglish": "Theek hai, pehle wale digits hata diye hain. Apna 10-digit mobile number shuru se bataiye.",
-                        "Hindi": "ठीक है, पहले वाले अंक हटा दिए हैं। कृपया अपना 10 अंकों का मोबाइल नंबर शुरू से बताएं।",
-                        "Marathi": "ठीक आहे, आधीचे अंक काढले आहेत. कृपया तुमचा १० अंकी मोबाईल नंबर सुरुवातीपासून सांगा.",
+                        "English": "Okay, I cleared that number. Please tell me your phone number again.",
+                        "Hinglish": "Theek hai, pehle wale digits hata diye hain. Apna phone number shuru se bataiye.",
+                        "Hindi": "ठीक है, पहले वाले अंक हटा दिए हैं। कृपया अपना फोन नंबर शुरू से बताएं।",
+                        "Marathi": "ठीक आहे, आधीचे अंक काढले आहेत. कृपया तुमचा फोन नंबर सुरुवातीपासून सांगा.",
                     },
                 )
             context["phone_capture_confirming"] = False
@@ -1847,11 +1859,93 @@ def handle_voice_turn(
                 "kitne baje", "स्लॉट", "कधी मिळेल", "kal", "udya", "today", "tomorrow",
             )
         ) and not ("doctor" in lowered_msg and any(w in lowered_msg for w in ("timing", "timings")))
+        unmatched_name = entities.unmatched_doctor_name or (
+            str(context.get("last_unmatched_doctor"))
+            if not entities.doctor_name
+            and not entities.requested_specialty
+            and context.get("last_unmatched_doctor")
+            and not context.get("doctor_name")
+            else None
+        )
         requested_doc_name = entities.doctor_name or context.get("doctor_name")
         target_date = entities.appointment_date or context.get("appointment_date") or clinic_today(runtime_settings.clinic_timezone).isoformat()
         spoken_date = _format_spoken_date(target_date, lang, runtime_settings.clinic_timezone)
 
-        if requested_doc_name:
+        if unmatched_name:
+            context["last_unmatched_doctor"] = unmatched_name
+            context.pop("doctor_id", None)
+            context.pop("doctor_name", None)
+            session.context_json = json.dumps(context)
+            doc_lines = ", ".join(
+                f"{d['name']} ({d['specialty']})" if d.get("specialty") else str(d["name"])
+                for d in doctors_info
+            )
+            reply = _localized(
+                lang,
+                {
+                    "English": f"I could not find {unmatched_name} in our clinic records. Our clinic doctors are: {doc_lines}.",
+                    "Hinglish": f"{unmatched_name} hamare clinic records mein nahi hain. Hamare clinic mein yeh doctors hain: {doc_lines}.",
+                    "Hindi": f"{unmatched_name} हमारे क्लिनिक रिकॉर्ड में नहीं हैं। हमारे क्लिनिक में ये डॉक्टर उपलब्ध हैं: {doc_lines}।",
+                    "Marathi": f"{unmatched_name} आमच्या क्लिनिकच्या नोंदीत नाहीत. आमच्या क्लिनिकमध्ये हे डॉक्टर आहेत: {doc_lines}.",
+                },
+            )
+        elif entities.doctor_query_kind == "specialty_search" and entities.requested_specialty:
+            spec_matches = match_doctors_by_specialty(entities.requested_specialty, doctors_info)
+            context.pop("last_unmatched_doctor", None)
+            if len(spec_matches) == 1:
+                context["doctor_id"] = int(spec_matches[0]["id"])
+                context["doctor_name"] = str(spec_matches[0]["name"])
+            else:
+                context.pop("doctor_id", None)
+                context.pop("doctor_name", None)
+            session.context_json = json.dumps(context)
+            reply = build_specialty_match_reply(
+                entities.requested_specialty,
+                spec_matches,
+                doctors_info,
+                lang,
+            )
+        elif entities.doctor_query_kind == "specialization":
+            context.pop("last_unmatched_doctor", None)
+            if requested_doc_name:
+                doctor = _resolve_doctor(db, requested_doc_name, allow_default=False)
+                if not doctor:
+                    doc_lines = ", ".join(
+                        f"{d['name']} ({d['specialty']})" if d.get("specialty") else str(d["name"])
+                        for d in doctors_info
+                    )
+                    reply = _localized(
+                        lang,
+                        {
+                            "English": f"I could not find '{requested_doc_name}' in our clinic records. Available doctors: {doc_lines}.",
+                            "Hinglish": f"'{requested_doc_name}' hamare clinic records mein nahi hain. Available doctors: {doc_lines}.",
+                            "Hindi": f"'{requested_doc_name}' हमारे क्लिनिक रिकॉर्ड में नहीं हैं। उपलब्ध डॉक्टर: {doc_lines}।",
+                            "Marathi": f"'{requested_doc_name}' आमच्या क्लिनिकच्या नोंदीत नाहीत. उपलब्ध डॉक्टर: {doc_lines}.",
+                        },
+                    )
+                else:
+                    context["doctor_id"] = doctor.id
+                    context["doctor_name"] = doctor.name
+                    session.context_json = json.dumps(context)
+                    reply = build_doctor_specialization_reply(
+                        {"name": doctor.name, "specialty": doctor.specialty},
+                        lang,
+                    )
+            else:
+                doc_lines = ", ".join(
+                    f"{d['name']} ({d['specialty']})" if d.get("specialty") else str(d["name"])
+                    for d in doctors_info
+                )
+                reply = _localized(
+                    lang,
+                    {
+                        "English": f"Which doctor's specialization would you like to know? Our doctors are: {doc_lines}.",
+                        "Hinglish": f"Aap kis doctor ki specialization jaanna chahte hain? Hamare clinic ke doctors hain: {doc_lines}.",
+                        "Hindi": f"आप किस डॉक्टर की स्पेशलाइजेशन जानना चाहते हैं? हमारे क्लिनिक के डॉक्टर हैं: {doc_lines}।",
+                        "Marathi": f"तुम्हाला कोणत्या डॉक्टरांच्या स्पेशलायझेशनबद्दल माहिती हवी आहे? आमचे डॉक्टर आहेत: {doc_lines}.",
+                    },
+                )
+        elif requested_doc_name:
             doctor = _resolve_doctor(db, requested_doc_name, allow_default=False)
             if not doctor:
                 doc_names = ", ".join(d["name"] for d in doctors_info)
@@ -1865,6 +1959,10 @@ def handle_voice_turn(
                     },
                 )
             else:
+                context.pop("last_unmatched_doctor", None)
+                context["doctor_id"] = doctor.id
+                context["doctor_name"] = doctor.name
+                session.context_json = json.dumps(context)
                 slots = get_available_slots_for_doctor(db, doctor.id, target_date)
                 if not slots:
                     try:
@@ -2046,10 +2144,10 @@ def handle_voice_turn(
                     reply = _localized(
                         lang,
                         {
-                            "English": f"Since you are calling from the browser, I cannot see your caller ID, {l_name}. Please type or say your 10-digit booking mobile number.",
-                            "Hinglish": f"Browser mode mein mujhe aapka caller number nahi dikhta, {l_name}. Kripya booking wala 10-digit mobile number bata dijiye.",
-                            "Hindi": f"ब्राउज़र मोड में मुझे आपका कॉलर नंबर दिखाई नहीं देता, {l_name}। कृपया बुकिंग वाला 10 अंकों का मोबाइल नंबर बता दीजिए।",
-                            "Marathi": f"ब्राउझर मोडमध्ये तुमचा कॉलर नंबर दिसत नाही, {l_name}. कृपया बुकिंगसाठी दिलेला १० अंकी मोबाईल नंबर सांगा.",
+                            "English": f"Since you are calling from the browser, I cannot see your caller ID, {l_name}. Please tell me your booking phone number.",
+                            "Hinglish": f"Browser mode mein mujhe aapka caller number nahi dikhta, {l_name}. Kripya apna booking phone number bata dijiye.",
+                            "Hindi": f"ब्राउज़र मोड में मुझे आपका कॉलर नंबर दिखाई नहीं देता, {l_name}। कृपया अपना बुकिंग फोन नंबर बताइए।",
+                            "Marathi": f"ब्राउझर मोडमध्ये तुमचा कॉलर नंबर दिसत नाही, {l_name}. कृपया तुमचा बुकिंग फोन नंबर सांगा.",
                         },
                     )
             elif not l_phone:
@@ -2651,10 +2749,10 @@ def handle_voice_turn(
                     reply = _localized(
                         lang,
                         {
-                            "English": f"Browser mode cannot access your caller ID, {patient_name}. Please share your 10-digit mobile number.",
-                            "Hinglish": f"Browser mode mein mujhe aapka caller number nahi dikhta, {patient_name}. Kripya apna 10-digit mobile number bata dijiye.",
-                            "Hindi": f"ब्राउज़र मोड में मुझे आपका कॉलर नंबर दिखाई नहीं देता, {patient_name}। कृपया अपना 10 अंकों का मोबाइल नंबर बताएं।",
-                            "Marathi": f"ब्राउझर मोडमध्ये तुमचा कॉलर नंबर दिसत नाही, {patient_name}. कृपया तुमचा १० अंकी मोबाईल नंबर सांगा.",
+                            "English": f"Browser mode cannot access your caller ID, {patient_name}. Please tell me your phone number.",
+                            "Hinglish": f"Browser mode mein mujhe aapka caller number nahi dikhta, {patient_name}. Kripya apna phone number bata dijiye.",
+                            "Hindi": f"ब्राउज़र मोड में मुझे आपका कॉलर नंबर दिखाई नहीं देता, {patient_name}। कृपया अपना फोन नंबर बताइए।",
+                            "Marathi": f"ब्राउझर मोडमध्ये तुमचा कॉलर नंबर दिसत नाही, {patient_name}. कृपया तुमचा फोन नंबर सांगा.",
                         },
                     )
                 elif (

@@ -160,7 +160,9 @@ def test_phase6_human_style_slot_filling_alternative_accept_reject_and_doctor_da
         ).json()
         assert s6_name["booking_state"]["patient_name"] == "Kavita Nair"
         assert s6_name["booking_state"]["workflow_step"] == "collecting_contact"
-        assert "mobile number" in s6_name["assistant_reply"].lower()
+        assert "phone number" in s6_name["assistant_reply"].lower()
+        assert "10-digit" not in s6_name["assistant_reply"].lower()
+        assert "parts" not in s6_name["assistant_reply"].lower()
 
         # 7. Phone number -> prepares confirmation without repeating earlier steps
         s7_phone = client.post(

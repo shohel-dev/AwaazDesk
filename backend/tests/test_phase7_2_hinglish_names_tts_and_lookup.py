@@ -280,7 +280,7 @@ def test_phase72_returning_patient_rahul_question_and_isi_mobile_behavior() -> N
                 json={"session_id": sid_browser, "message": "Rahul?", "language_code": "hinglish", "input_mode": "voice"},
             ).json()
             assert q2["intent"] in ("queue_status", "appointment_lookup")
-            assert "mobile" in q2["assistant_reply"].lower()
+            assert "phone" in q2["assistant_reply"].lower()
 
             q3 = client.post(
                 "/api/voice/turn",
@@ -288,7 +288,7 @@ def test_phase72_returning_patient_rahul_question_and_isi_mobile_behavior() -> N
             ).json()
             assert tok not in q3["assistant_reply"]
             assert "browser mode" in q3["assistant_reply"].lower()
-            assert "10-digit" in q3["assistant_reply"].lower()
+            assert "phone number" in q3["assistant_reply"].lower()
 
             q4 = client.post(
                 "/api/voice/turn",
